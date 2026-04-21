@@ -1,5 +1,5 @@
 import tkinter as tk
-from tkinter import ttk, messagebox, scrolledtext
+from tkinter import ttk, messagebox, scrolledtext, filedialog
 from urllib import request, error
 from urllib.parse import urljoin, urlparse
 from html.parser import HTMLParser
@@ -13,6 +13,10 @@ import atexit
 import struct
 import ctypes
 from ctypes import wintypes
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from queue import Queue
+import time
 
 try:
     from PIL import Image, ImageTk
@@ -577,11 +581,23 @@ class ImageCrawlerApp:
     def __init__(self, root):
         self.root = root
         self.root.title("网络图片提取器")
-        self.root.geometry("900x700")
-        self.root.minsize(600, 500)
+        self.root.geometry("1000x800")
+        self.root.minsize(800, 600)
         
         self.base_url = ""
         self.images = []
+        self.filtered_images = []
+        self.selected_indices = set()
+        self.is_all_selected = False
+        
+        self.download_queue = Queue()
+        self.downloading = False
+        self.download_thread = None
+        self.download_success = 0
+        self.download_failed = 0
+        self.download_total = 0
+        
+        self.current_task = None
         
         self.create_widgets()
         self.setup_styles()
@@ -590,6 +606,8 @@ class ImageCrawlerApp:
         style = ttk.Style()
         style.configure('Title.TLabel', font=('Microsoft YaHei UI', 12, 'bold'))
         style.configure('Status.TLabel', font=('Microsoft YaHei UI', 9))
+        style.configure('Filter.TLabelframe.Label', font=('Microsoft YaHei UI', 9, 'bold'))
+        style.configure('Action.TButton', font=('Microsoft YaHei UI', 9), padding=5)
         
     def create_widgets(self):
         main_frame = ttk.Frame(self.root, padding=10)
@@ -601,23 +619,26 @@ class ImageCrawlerApp:
         url_frame = ttk.LabelFrame(main_frame, text="输入网址", padding=10)
         url_frame.pack(fill=tk.X, pady=5)
         
-        ttk.Label(url_frame, text="网址:").pack(side=tk.LEFT, padx=(0, 5))
+        url_row = ttk.Frame(url_frame)
+        url_row.pack(fill=tk.X)
         
-        self.url_entry = ttk.Entry(url_frame, width=60)
+        ttk.Label(url_row, text="网址:").pack(side=tk.LEFT, padx=(0, 5))
+        
+        self.url_entry = ttk.Entry(url_row, width=60)
         self.url_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
         self.url_entry.bind('<Return>', lambda e: self.start_crawl())
         
-        self.crawl_btn = ttk.Button(url_frame, text="获取图片", command=self.start_crawl)
+        self.crawl_btn = ttk.Button(url_row, text="获取图片", command=self.start_crawl, style='Action.TButton')
         self.crawl_btn.pack(side=tk.LEFT, padx=(5, 0))
         
-        self.clear_btn = ttk.Button(url_frame, text="清空", command=self.clear_all)
+        self.clear_btn = ttk.Button(url_row, text="清空", command=self.clear_all, style='Action.TButton')
         self.clear_btn.pack(side=tk.LEFT, padx=5)
         
         source_frame = ttk.LabelFrame(main_frame, text="网页源码", padding=10)
         source_frame.pack(fill=tk.BOTH, expand=True, pady=5)
         
         self.source_text = scrolledtext.ScrolledText(
-            source_frame, wrap=tk.WORD, width=80, height=10,
+            source_frame, wrap=tk.WORD, width=80, height=8,
             font=('Consolas', 9), state=tk.DISABLED
         )
         self.source_text.pack(fill=tk.BOTH, expand=True)
@@ -626,40 +647,105 @@ class ImageCrawlerApp:
         self.source_text.tag_configure('img_url', foreground='blue', background='#F0F8FF', font=('Consolas', 9, 'underline'))
         self.source_text.tag_configure('img_attr', foreground='darkgreen', background='#F0FFF0', font=('Consolas', 9, 'bold'))
         
+        filter_frame = ttk.LabelFrame(main_frame, text="链接筛选", padding=10)
+        filter_frame.pack(fill=tk.X, pady=5)
+        
+        filter_row = ttk.Frame(filter_frame)
+        filter_row.pack(fill=tk.X)
+        
+        ttk.Label(filter_row, text="关键词:").pack(side=tk.LEFT, padx=(0, 5))
+        
+        self.filter_entry = ttk.Entry(filter_row, width=30)
+        self.filter_entry.pack(side=tk.LEFT, padx=5)
+        self.filter_entry.bind('<Return>', lambda e: self.apply_filter())
+        
+        ttk.Label(filter_row, text="筛选模式:").pack(side=tk.LEFT, padx=(10, 5))
+        
+        self.filter_mode = tk.StringVar(value="include")
+        self.filter_include = ttk.Radiobutton(filter_row, text="包含", value="include", variable=self.filter_mode)
+        self.filter_include.pack(side=tk.LEFT, padx=2)
+        
+        self.filter_exclude = ttk.Radiobutton(filter_row, text="排除", value="exclude", variable=self.filter_mode)
+        self.filter_exclude.pack(side=tk.LEFT, padx=2)
+        
+        self.filter_btn = ttk.Button(filter_row, text="应用筛选", command=self.apply_filter, style='Action.TButton')
+        self.filter_btn.pack(side=tk.LEFT, padx=(10, 0))
+        
+        self.clear_filter_btn = ttk.Button(filter_row, text="清除筛选", command=self.clear_filter, style='Action.TButton')
+        self.clear_filter_btn.pack(side=tk.LEFT, padx=5)
+        
         result_frame = ttk.LabelFrame(main_frame, text="提取的图片链接 (共 0 张)", padding=10)
         result_frame.pack(fill=tk.BOTH, expand=True, pady=5)
         self.result_frame = result_frame
         
-        columns = ('index', 'url')
-        self.tree = ttk.Treeview(result_frame, columns=columns, show='headings', height=8)
+        header_frame = ttk.Frame(result_frame)
+        header_frame.pack(fill=tk.X, pady=(0, 5))
         
+        self.select_all_var = tk.BooleanVar(value=False)
+        self.select_all_cb = ttk.Checkbutton(
+            header_frame, text="全选", variable=self.select_all_var,
+            command=self.on_select_all_toggle
+        )
+        self.select_all_cb.pack(side=tk.LEFT, padx=5)
+        
+        self.selected_count_label = ttk.Label(header_frame, text="已选择: 0 张")
+        self.selected_count_label.pack(side=tk.LEFT, padx=(20, 5))
+        
+        tree_container = ttk.Frame(result_frame)
+        tree_container.pack(fill=tk.BOTH, expand=True)
+        
+        columns = ('select', 'index', 'url')
+        self.tree = ttk.Treeview(tree_container, columns=columns, show='headings', height=10)
+        
+        self.tree.heading('select', text='选择')
         self.tree.heading('index', text='序号')
         self.tree.heading('url', text='图片链接')
-        self.tree.column('index', width=50, stretch=tk.NO)
-        self.tree.column('url', width=700)
         
-        scrollbar_y = ttk.Scrollbar(result_frame, orient=tk.VERTICAL, command=self.tree.yview)
+        self.tree.column('select', width=50, stretch=tk.NO, anchor=tk.CENTER)
+        self.tree.column('index', width=50, stretch=tk.NO, anchor=tk.CENTER)
+        self.tree.column('url', width=800, stretch=tk.YES, anchor=tk.W)
+        
+        scrollbar_y = ttk.Scrollbar(tree_container, orient=tk.VERTICAL, command=self.tree.yview)
         scrollbar_x = ttk.Scrollbar(result_frame, orient=tk.HORIZONTAL, command=self.tree.xview)
         self.tree.configure(yscrollcommand=scrollbar_y.set, xscrollcommand=scrollbar_x.set)
         
-        self.tree.grid(row=0, column=0, sticky='nsew')
-        scrollbar_y.grid(row=0, column=1, sticky='ns')
-        scrollbar_x.grid(row=1, column=0, sticky='ew')
+        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar_y.pack(side=tk.RIGHT, fill=tk.Y)
+        scrollbar_x.pack(fill=tk.X, pady=(0, 0))
         
-        result_frame.grid_rowconfigure(0, weight=1)
-        result_frame.grid_columnconfigure(0, weight=1)
-        
+        self.tree.bind('<Button-1>', self.on_tree_click)
         self.tree.bind('<Double-1>', self.on_tree_double_click)
         self.tree.bind('<Return>', self.on_tree_double_click)
+        
+        action_frame = ttk.Frame(main_frame)
+        action_frame.pack(fill=tk.X, pady=5)
+        
+        self.download_btn = ttk.Button(action_frame, text="下载选中图片", command=self.start_download, style='Action.TButton')
+        self.download_btn.pack(side=tk.LEFT, padx=5)
+        
+        self.preview_btn = ttk.Button(action_frame, text="预览选中图片", command=self.preview_selected, style='Action.TButton')
+        self.preview_btn.pack(side=tk.LEFT, padx=5)
+        
+        self.copy_selected_btn = ttk.Button(action_frame, text="复制选中链接", command=self.copy_selected_urls, style='Action.TButton')
+        self.copy_selected_btn.pack(side=tk.LEFT, padx=5)
         
         status_frame = ttk.Frame(self.root)
         status_frame.pack(fill=tk.X, side=tk.BOTTOM)
         
+        progress_frame = ttk.Frame(status_frame, padding=(10, 5, 10, 2))
+        progress_frame.pack(fill=tk.X)
+        
+        self.progress_label = ttk.Label(progress_frame, text="就绪", style='Status.TLabel')
+        self.progress_label.pack(side=tk.LEFT, padx=(0, 10))
+        
+        self.progress = ttk.Progressbar(progress_frame, mode='determinate', length=400)
+        self.progress.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        
+        self.progress_percent = ttk.Label(progress_frame, text="0%", style='Status.TLabel', width=8)
+        self.progress_percent.pack(side=tk.LEFT, padx=(10, 0))
+        
         self.status_label = ttk.Label(status_frame, text="就绪", style='Status.TLabel', relief=tk.SUNKEN, anchor=tk.W, padding=(10, 2))
         self.status_label.pack(fill=tk.X)
-        
-        self.progress = ttk.Progressbar(status_frame, mode='indeterminate')
-        self.progress.pack(fill=tk.X, padx=10, pady=2)
         
     def start_crawl(self):
         url = self.url_entry.get().strip()
@@ -674,7 +760,12 @@ class ImageCrawlerApp:
         
         self.base_url = url
         self.crawl_btn.config(state=tk.DISABLED)
-        self.status_label.config(text="正在连接...")
+        self.filter_btn.config(state=tk.DISABLED)
+        self.download_btn.config(state=tk.DISABLED)
+        
+        self.current_task = 'crawl'
+        self.update_progress(0, 0, "正在连接...")
+        self.progress.config(mode='indeterminate')
         self.progress.start()
         
         self.root.after(100, lambda: self.do_crawl(url))
@@ -686,7 +777,7 @@ class ImageCrawlerApp:
             }
             req = request.Request(url, headers=headers)
             
-            self.status_label.config(text="正在获取网页内容...")
+            self.update_progress(0, 0, "正在获取网页内容...")
             with request.urlopen(req, timeout=30) as response:
                 content_type = response.headers.get('Content-Type', '')
                 if 'charset=' in content_type:
@@ -708,12 +799,16 @@ class ImageCrawlerApp:
             self.source_text.insert(tk.END, html_text)
             self.source_text.config(state=tk.DISABLED)
             
-            self.status_label.config(text="正在高亮图片链接...")
+            self.update_progress(0, 0, "正在高亮图片链接...")
             self.root.update()
             self.highlight_image_links()
             
-            self.status_label.config(text="正在提取图片链接...")
+            self.update_progress(0, 0, "正在提取图片链接...")
             self.images = []
+            self.filtered_images = []
+            self.selected_indices = set()
+            self.is_all_selected = False
+            self.select_all_var.set(False)
             
             parser = ImageParser()
             parser.feed(html_text)
@@ -725,42 +820,355 @@ class ImageCrawlerApp:
                 if img_url and img_url not in self.images:
                     self.images.append(img_url)
             
+            self.filtered_images = self.images.copy()
             self.update_image_list()
             
             self.status_label.config(text=f"完成！共找到 {len(self.images)} 张图片")
+            self.update_progress(100, 100, "完成")
             
         except error.HTTPError as e:
             error_msg = f"HTTP错误: {e.code} - {e.reason}"
             self.status_label.config(text=error_msg)
+            self.update_progress(0, 0, error_msg)
             messagebox.showerror("错误", error_msg)
         except error.URLError as e:
             error_msg = f"网络错误: {str(e.reason)}"
             self.status_label.config(text=error_msg)
+            self.update_progress(0, 0, error_msg)
             messagebox.showerror("错误", error_msg)
         except Exception as e:
             error_msg = f"错误: {str(e)}"
             self.status_label.config(text=error_msg)
+            self.update_progress(0, 0, error_msg)
             messagebox.showerror("错误", error_msg)
         finally:
             self.progress.stop()
+            self.progress.config(mode='determinate')
             self.crawl_btn.config(state=tk.NORMAL)
+            self.filter_btn.config(state=tk.NORMAL)
+            self.download_btn.config(state=tk.NORMAL)
+            self.current_task = None
+    
+    def update_progress(self, current, total, message=""):
+        if total > 0:
+            percent = (current / total) * 100
+            self.progress.config(value=percent)
+            self.progress_percent.config(text=f"{percent:.0f}%")
+        else:
+            self.progress.config(value=0)
+            self.progress_percent.config(text="")
+        
+        if message:
+            self.progress_label.config(text=message)
+            self.root.update()
     
     def update_image_list(self):
         for item in self.tree.get_children():
             self.tree.delete(item)
         
-        self.result_frame.config(text=f"提取的图片链接 (共 {len(self.images)} 张)")
+        display_images = self.filtered_images if self.filtered_images else self.images
+        total_count = len(display_images)
         
-        for idx, img_url in enumerate(self.images, 1):
+        if self.filtered_images and len(self.filtered_images) != len(self.images):
+            self.result_frame.config(text=f"提取的图片链接 (筛选后: {len(self.filtered_images)} 张, 总共: {len(self.images)} 张)")
+        else:
+            self.result_frame.config(text=f"提取的图片链接 (共 {total_count} 张)")
+        
+        for idx, img_url in enumerate(display_images, 1):
             display_url = img_url if len(img_url) < 100 else img_url[:100] + "..."
-            self.tree.insert('', tk.END, values=(idx, img_url))
+            is_selected = idx in self.selected_indices
+            select_text = "☑" if is_selected else "☐"
+            self.tree.insert('', tk.END, iid=str(idx), values=(select_text, idx, img_url))
+        
+        self.update_selected_count()
+    
+    def update_selected_count(self):
+        count = len(self.selected_indices)
+        self.selected_count_label.config(text=f"已选择: {count} 张")
+    
+    def on_tree_click(self, event):
+        region = self.tree.identify('region', event.x, event.y)
+        if region == 'cell':
+            column = self.tree.identify_column(event.x)
+            row_id = self.tree.identify_row(event.y)
+            
+            if column == '#1' and row_id:
+                item_values = self.tree.item(row_id, 'values')
+                if item_values:
+                    idx = int(item_values[1])
+                    self.toggle_selection(idx)
+    
+    def toggle_selection(self, idx):
+        if idx in self.selected_indices:
+            self.selected_indices.remove(idx)
+        else:
+            self.selected_indices.add(idx)
+        
+        self.update_select_all_state()
+        self.update_image_list()
+    
+    def on_select_all_toggle(self):
+        is_selected = self.select_all_var.get()
+        display_images = self.filtered_images if self.filtered_images else self.images
+        
+        if is_selected:
+            self.selected_indices = set(range(1, len(display_images) + 1))
+        else:
+            self.selected_indices = set()
+        
+        self.is_all_selected = is_selected
+        self.update_image_list()
+    
+    def update_select_all_state(self):
+        display_images = self.filtered_images if self.filtered_images else self.images
+        total_count = len(display_images)
+        
+        if len(self.selected_indices) == total_count and total_count > 0:
+            self.is_all_selected = True
+            self.select_all_var.set(True)
+        else:
+            self.is_all_selected = False
+            self.select_all_var.set(False)
     
     def on_tree_double_click(self, event):
         selected_item = self.tree.selection()
         if selected_item:
             item = self.tree.item(selected_item[0])
-            img_url = item['values'][1]
+            img_url = item['values'][2]
             ImagePreviewWindow(self.root, img_url, self.base_url)
+    
+    def preview_selected(self):
+        if not self.selected_indices:
+            messagebox.showwarning("提示", "请先选择要预览的图片")
+            return
+        
+        display_images = self.filtered_images if self.filtered_images else self.images
+        for idx in sorted(self.selected_indices):
+            if 0 < idx <= len(display_images):
+                img_url = display_images[idx - 1]
+                ImagePreviewWindow(self.root, img_url, self.base_url)
+    
+    def copy_selected_urls(self):
+        if not self.selected_indices:
+            messagebox.showwarning("提示", "请先选择要复制链接的图片")
+            return
+        
+        display_images = self.filtered_images if self.filtered_images else self.images
+        urls = []
+        for idx in sorted(self.selected_indices):
+            if 0 < idx <= len(display_images):
+                urls.append(display_images[idx - 1])
+        
+        clipboard_text = "\n".join(urls)
+        self.root.clipboard_clear()
+        self.root.clipboard_append(clipboard_text)
+        messagebox.showinfo("提示", f"已复制 {len(urls)} 个链接到剪贴板")
+    
+    def apply_filter(self):
+        keyword = self.filter_entry.get().strip().lower()
+        if not keyword:
+            messagebox.showwarning("提示", "请输入筛选关键词")
+            return
+        
+        if not self.images:
+            messagebox.showwarning("提示", "没有可筛选的图片链接")
+            return
+        
+        mode = self.filter_mode.get()
+        filtered = []
+        
+        for img_url in self.images:
+            contains_keyword = keyword in img_url.lower()
+            if mode == "include" and contains_keyword:
+                filtered.append(img_url)
+            elif mode == "exclude" and not contains_keyword:
+                filtered.append(img_url)
+        
+        self.filtered_images = filtered
+        self.selected_indices = set()
+        self.is_all_selected = False
+        self.select_all_var.set(False)
+        
+        self.update_image_list()
+        
+        if mode == "include":
+            self.status_label.config(text=f"筛选完成：包含 '{keyword}' 的图片共 {len(filtered)} 张")
+        else:
+            self.status_label.config(text=f"筛选完成：排除 '{keyword}' 的图片共 {len(filtered)} 张")
+    
+    def clear_filter(self):
+        self.filter_entry.delete(0, tk.END)
+        self.filtered_images = []
+        self.selected_indices = set()
+        self.is_all_selected = False
+        self.select_all_var.set(False)
+        
+        self.update_image_list()
+        self.status_label.config(text="筛选已清除")
+    
+    def get_full_url(self, img_url):
+        parsed = urlparse(img_url)
+        if parsed.scheme:
+            return img_url
+        return urljoin(self.base_url, img_url)
+    
+    def get_file_extension(self, url):
+        parsed = urlparse(url)
+        path = parsed.path.lower()
+        if path.endswith('.png'):
+            return '.png'
+        elif path.endswith('.jpg') or path.endswith('.jpeg'):
+            return '.jpg'
+        elif path.endswith('.gif'):
+            return '.gif'
+        elif path.endswith('.bmp'):
+            return '.bmp'
+        elif path.endswith('.webp'):
+            return '.webp'
+        else:
+            return '.jpg'
+    
+    def sanitize_filename(self, name):
+        invalid_chars = '<>:"/\\|?*'
+        for char in invalid_chars:
+            name = name.replace(char, '_')
+        return name[:50]
+    
+    def start_download(self):
+        if not self.selected_indices:
+            messagebox.showwarning("提示", "请先选择要下载的图片")
+            return
+        
+        display_images = self.filtered_images if self.filtered_images else self.images
+        selected_urls = []
+        for idx in sorted(self.selected_indices):
+            if 0 < idx <= len(display_images):
+                selected_urls.append(display_images[idx - 1])
+        
+        if not selected_urls:
+            messagebox.showwarning("提示", "没有有效的图片链接")
+            return
+        
+        save_path = filedialog.askdirectory(title="选择保存文件夹")
+        if not save_path:
+            return
+        
+        self.download_total = len(selected_urls)
+        self.download_success = 0
+        self.download_failed = 0
+        self.downloading = True
+        self.current_task = 'download'
+        
+        self.download_btn.config(state=tk.DISABLED)
+        self.crawl_btn.config(state=tk.DISABLED)
+        self.filter_btn.config(state=tk.DISABLED)
+        
+        self.progress.config(value=0)
+        self.update_progress(0, self.download_total, f"准备下载 {self.download_total} 张图片...")
+        
+        self.download_queue = Queue()
+        for idx, url in enumerate(selected_urls, 1):
+            self.download_queue.put((idx, url, save_path))
+        
+        self.download_thread = threading.Thread(target=self.download_worker, daemon=True)
+        self.download_thread.start()
+        
+        self.check_download_progress()
+    
+    def download_worker(self):
+        max_workers = min(5, self.download_total)
+        
+        def download_single(task):
+            idx, url, save_path = task
+            full_url = self.get_full_url(url)
+            
+            try:
+                headers = {
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
+                    'Accept': 'image/webp,image/apng,image/*,*/*;q=0.8',
+                    'Referer': self.base_url
+                }
+                req = request.Request(full_url, headers=headers)
+                
+                with request.urlopen(req, timeout=30) as response:
+                    image_data = response.read()
+                
+                ext = self.get_file_extension(full_url)
+                filename_base = self.sanitize_filename(os.path.basename(urlparse(full_url).path))
+                if not filename_base or filename_base == '/':
+                    filename_base = f'image_{idx}'
+                
+                filename = filename_base + ext
+                filepath = os.path.join(save_path, filename)
+                
+                counter = 1
+                while os.path.exists(filepath):
+                    name, e = os.path.splitext(filename_base)
+                    filename = f"{name}_{counter}{ext}"
+                    filepath = os.path.join(save_path, filename)
+                    counter += 1
+                
+                with open(filepath, 'wb') as f:
+                    f.write(image_data)
+                
+                return (idx, True, url, filepath, None)
+                
+            except Exception as e:
+                return (idx, False, url, None, str(e))
+        
+        all_tasks = []
+        while not self.download_queue.empty():
+            all_tasks.append(self.download_queue.get())
+        
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            future_to_task = {executor.submit(download_single, task): task for task in all_tasks}
+            
+            for future in as_completed(future_to_task):
+                if not self.downloading:
+                    break
+                
+                try:
+                    result = future.result()
+                    idx, success, url, filepath, error_msg = result
+                    
+                    if success:
+                        self.download_success += 1
+                    else:
+                        self.download_failed += 1
+                    
+                except Exception as e:
+                    self.download_failed += 1
+        
+        self.downloading = False
+    
+    def check_download_progress(self):
+        if self.downloading:
+            current = self.download_success + self.download_failed
+            self.update_progress(
+                current, 
+                self.download_total, 
+                f"正在下载: {current}/{self.download_total} (成功: {self.download_success}, 失败: {self.download_failed})"
+            )
+            self.root.after(100, self.check_download_progress)
+        else:
+            self.update_progress(
+                self.download_total, 
+                self.download_total, 
+                f"下载完成: 成功 {self.download_success} 张, 失败 {self.download_failed} 张"
+            )
+            self.status_label.config(
+                text=f"下载完成: 成功 {self.download_success} 张, 失败 {self.download_failed} 张"
+            )
+            
+            self.download_btn.config(state=tk.NORMAL)
+            self.crawl_btn.config(state=tk.NORMAL)
+            self.filter_btn.config(state=tk.NORMAL)
+            self.current_task = None
+            
+            if self.download_failed == 0:
+                messagebox.showinfo("完成", f"所有图片下载完成！共下载 {self.download_success} 张")
+            else:
+                messagebox.showwarning("部分完成", f"下载完成！成功 {self.download_success} 张，失败 {self.download_failed} 张")
     
     def highlight_image_links(self):
         self.source_text.tag_remove('img_tag', '1.0', tk.END)
@@ -806,6 +1214,7 @@ class ImageCrawlerApp:
     
     def clear_all(self):
         self.url_entry.delete(0, tk.END)
+        self.filter_entry.delete(0, tk.END)
         self.source_text.config(state=tk.NORMAL)
         self.source_text.delete(1.0, tk.END)
         self.source_text.config(state=tk.DISABLED)
@@ -815,8 +1224,17 @@ class ImageCrawlerApp:
         
         self.result_frame.config(text="提取的图片链接 (共 0 张)")
         self.status_label.config(text="就绪")
+        self.progress_label.config(text="就绪")
+        self.progress.config(value=0)
+        self.progress_percent.config(text="0%")
+        
         self.images = []
+        self.filtered_images = []
+        self.selected_indices = set()
+        self.is_all_selected = False
+        self.select_all_var.set(False)
         self.base_url = ""
+        self.update_selected_count()
 
 def cleanup():
     GDIPlusImageLoader.shutdown()
