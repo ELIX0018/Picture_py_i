@@ -581,8 +581,8 @@ class ImageCrawlerApp:
     def __init__(self, root):
         self.root = root
         self.root.title("网络图片提取器")
-        self.root.geometry("1000x800")
-        self.root.minsize(800, 600)
+        self.root.geometry("900x650")
+        self.root.minsize(700, 500)
         
         self.base_url = ""
         self.images = []
@@ -604,41 +604,62 @@ class ImageCrawlerApp:
         
     def setup_styles(self):
         style = ttk.Style()
-        style.configure('Title.TLabel', font=('Microsoft YaHei UI', 12, 'bold'))
         style.configure('Status.TLabel', font=('Microsoft YaHei UI', 9))
-        style.configure('Filter.TLabelframe.Label', font=('Microsoft YaHei UI', 9, 'bold'))
-        style.configure('Action.TButton', font=('Microsoft YaHei UI', 9), padding=5)
+        style.configure('Action.TButton', font=('Microsoft YaHei UI', 9), padding=(8, 3))
+        style.configure('Compact.TLabelframe', padding=3)
+        style.configure('Compact.TLabelframe.Label', font=('Microsoft YaHei UI', 9))
         
     def create_widgets(self):
-        main_frame = ttk.Frame(self.root, padding=10)
+        main_frame = ttk.Frame(self.root, padding=5)
         main_frame.pack(fill=tk.BOTH, expand=True)
         
-        title_label = ttk.Label(main_frame, text="网络图片提取器", style='Title.TLabel')
-        title_label.pack(pady=(0, 10))
+        toolbar_frame = ttk.Frame(main_frame)
+        toolbar_frame.pack(fill=tk.X, pady=(0, 3))
         
-        url_frame = ttk.LabelFrame(main_frame, text="输入网址", padding=10)
-        url_frame.pack(fill=tk.X, pady=5)
+        ttk.Label(toolbar_frame, text="网址:").pack(side=tk.LEFT, padx=(0, 3))
         
-        url_row = ttk.Frame(url_frame)
-        url_row.pack(fill=tk.X)
-        
-        ttk.Label(url_row, text="网址:").pack(side=tk.LEFT, padx=(0, 5))
-        
-        self.url_entry = ttk.Entry(url_row, width=60)
-        self.url_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
+        self.url_entry = ttk.Entry(toolbar_frame)
+        self.url_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=3)
         self.url_entry.bind('<Return>', lambda e: self.start_crawl())
         
-        self.crawl_btn = ttk.Button(url_row, text="获取图片", command=self.start_crawl, style='Action.TButton')
-        self.crawl_btn.pack(side=tk.LEFT, padx=(5, 0))
+        self.crawl_btn = ttk.Button(toolbar_frame, text="获取图片", command=self.start_crawl, style='Action.TButton')
+        self.crawl_btn.pack(side=tk.LEFT, padx=(3, 0))
         
-        self.clear_btn = ttk.Button(url_row, text="清空", command=self.clear_all, style='Action.TButton')
-        self.clear_btn.pack(side=tk.LEFT, padx=5)
+        self.clear_btn = ttk.Button(toolbar_frame, text="清空", command=self.clear_all, style='Action.TButton')
+        self.clear_btn.pack(side=tk.LEFT, padx=3)
         
-        source_frame = ttk.LabelFrame(main_frame, text="网页源码", padding=10)
-        source_frame.pack(fill=tk.BOTH, expand=True, pady=5)
+        filter_toolbar = ttk.Frame(main_frame)
+        filter_toolbar.pack(fill=tk.X, pady=(0, 3))
+        
+        ttk.Label(filter_toolbar, text="筛选:").pack(side=tk.LEFT, padx=(0, 3))
+        
+        self.filter_entry = ttk.Entry(filter_toolbar, width=20)
+        self.filter_entry.pack(side=tk.LEFT, padx=3)
+        self.filter_entry.bind('<Return>', lambda e: self.apply_filter())
+        
+        self.filter_mode = tk.StringVar(value="include")
+        self.filter_include = ttk.Radiobutton(filter_toolbar, text="包含", value="include", variable=self.filter_mode)
+        self.filter_include.pack(side=tk.LEFT, padx=2)
+        
+        self.filter_exclude = ttk.Radiobutton(filter_toolbar, text="排除", value="exclude", variable=self.filter_mode)
+        self.filter_exclude.pack(side=tk.LEFT, padx=2)
+        
+        self.filter_btn = ttk.Button(filter_toolbar, text="应用", command=self.apply_filter, style='Action.TButton')
+        self.filter_btn.pack(side=tk.LEFT, padx=(5, 0))
+        
+        self.clear_filter_btn = ttk.Button(filter_toolbar, text="清除", command=self.clear_filter, style='Action.TButton')
+        self.clear_filter_btn.pack(side=tk.LEFT, padx=3)
+        
+        ttk.Separator(main_frame, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=3)
+        
+        paned_window = ttk.PanedWindow(main_frame, orient=tk.VERTICAL)
+        paned_window.pack(fill=tk.BOTH, expand=True)
+        
+        source_frame = ttk.LabelFrame(paned_window, text="网页源码", padding=3, style='Compact.TLabelframe')
+        paned_window.add(source_frame, weight=1)
         
         self.source_text = scrolledtext.ScrolledText(
-            source_frame, wrap=tk.WORD, width=80, height=8,
+            source_frame, wrap=tk.WORD, width=80, height=5,
             font=('Consolas', 9), state=tk.DISABLED
         )
         self.source_text.pack(fill=tk.BOTH, expand=True)
@@ -647,39 +668,12 @@ class ImageCrawlerApp:
         self.source_text.tag_configure('img_url', foreground='blue', background='#F0F8FF', font=('Consolas', 9, 'underline'))
         self.source_text.tag_configure('img_attr', foreground='darkgreen', background='#F0FFF0', font=('Consolas', 9, 'bold'))
         
-        filter_frame = ttk.LabelFrame(main_frame, text="链接筛选", padding=10)
-        filter_frame.pack(fill=tk.X, pady=5)
-        
-        filter_row = ttk.Frame(filter_frame)
-        filter_row.pack(fill=tk.X)
-        
-        ttk.Label(filter_row, text="关键词:").pack(side=tk.LEFT, padx=(0, 5))
-        
-        self.filter_entry = ttk.Entry(filter_row, width=30)
-        self.filter_entry.pack(side=tk.LEFT, padx=5)
-        self.filter_entry.bind('<Return>', lambda e: self.apply_filter())
-        
-        ttk.Label(filter_row, text="筛选模式:").pack(side=tk.LEFT, padx=(10, 5))
-        
-        self.filter_mode = tk.StringVar(value="include")
-        self.filter_include = ttk.Radiobutton(filter_row, text="包含", value="include", variable=self.filter_mode)
-        self.filter_include.pack(side=tk.LEFT, padx=2)
-        
-        self.filter_exclude = ttk.Radiobutton(filter_row, text="排除", value="exclude", variable=self.filter_mode)
-        self.filter_exclude.pack(side=tk.LEFT, padx=2)
-        
-        self.filter_btn = ttk.Button(filter_row, text="应用筛选", command=self.apply_filter, style='Action.TButton')
-        self.filter_btn.pack(side=tk.LEFT, padx=(10, 0))
-        
-        self.clear_filter_btn = ttk.Button(filter_row, text="清除筛选", command=self.clear_filter, style='Action.TButton')
-        self.clear_filter_btn.pack(side=tk.LEFT, padx=5)
-        
-        result_frame = ttk.LabelFrame(main_frame, text="提取的图片链接 (共 0 张)", padding=10)
-        result_frame.pack(fill=tk.BOTH, expand=True, pady=5)
+        result_frame = ttk.LabelFrame(paned_window, text="图片链接 (共 0 张)", padding=3, style='Compact.TLabelframe')
+        paned_window.add(result_frame, weight=2)
         self.result_frame = result_frame
         
         header_frame = ttk.Frame(result_frame)
-        header_frame.pack(fill=tk.X, pady=(0, 5))
+        header_frame.pack(fill=tk.X, pady=(0, 2))
         
         self.select_all_var = tk.BooleanVar(value=False)
         self.select_all_cb = ttk.Checkbutton(
@@ -695,15 +689,15 @@ class ImageCrawlerApp:
         tree_container.pack(fill=tk.BOTH, expand=True)
         
         columns = ('select', 'index', 'url')
-        self.tree = ttk.Treeview(tree_container, columns=columns, show='headings', height=10)
+        self.tree = ttk.Treeview(tree_container, columns=columns, show='headings', height=8)
         
         self.tree.heading('select', text='选择')
         self.tree.heading('index', text='序号')
         self.tree.heading('url', text='图片链接')
         
-        self.tree.column('select', width=50, stretch=tk.NO, anchor=tk.CENTER)
-        self.tree.column('index', width=50, stretch=tk.NO, anchor=tk.CENTER)
-        self.tree.column('url', width=800, stretch=tk.YES, anchor=tk.W)
+        self.tree.column('select', width=40, stretch=tk.NO, anchor=tk.CENTER)
+        self.tree.column('index', width=40, stretch=tk.NO, anchor=tk.CENTER)
+        self.tree.column('url', width=600, stretch=tk.YES, anchor=tk.W)
         
         scrollbar_y = ttk.Scrollbar(tree_container, orient=tk.VERTICAL, command=self.tree.yview)
         scrollbar_x = ttk.Scrollbar(result_frame, orient=tk.HORIZONTAL, command=self.tree.xview)
@@ -711,40 +705,42 @@ class ImageCrawlerApp:
         
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scrollbar_y.pack(side=tk.RIGHT, fill=tk.Y)
-        scrollbar_x.pack(fill=tk.X, pady=(0, 0))
+        scrollbar_x.pack(fill=tk.X, pady=(2, 0))
         
         self.tree.bind('<Button-1>', self.on_tree_click)
         self.tree.bind('<Double-1>', self.on_tree_double_click)
         self.tree.bind('<Return>', self.on_tree_double_click)
         
+        ttk.Separator(main_frame, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=3)
+        
         action_frame = ttk.Frame(main_frame)
-        action_frame.pack(fill=tk.X, pady=5)
+        action_frame.pack(fill=tk.X, pady=(0, 3))
         
-        self.download_btn = ttk.Button(action_frame, text="下载选中图片", command=self.start_download, style='Action.TButton')
-        self.download_btn.pack(side=tk.LEFT, padx=5)
+        self.download_btn = ttk.Button(action_frame, text="下载选中", command=self.start_download, style='Action.TButton')
+        self.download_btn.pack(side=tk.LEFT, padx=3)
         
-        self.preview_btn = ttk.Button(action_frame, text="预览选中图片", command=self.preview_selected, style='Action.TButton')
-        self.preview_btn.pack(side=tk.LEFT, padx=5)
+        self.preview_btn = ttk.Button(action_frame, text="预览", command=self.preview_selected, style='Action.TButton')
+        self.preview_btn.pack(side=tk.LEFT, padx=3)
         
-        self.copy_selected_btn = ttk.Button(action_frame, text="复制选中链接", command=self.copy_selected_urls, style='Action.TButton')
-        self.copy_selected_btn.pack(side=tk.LEFT, padx=5)
+        self.copy_selected_btn = ttk.Button(action_frame, text="复制链接", command=self.copy_selected_urls, style='Action.TButton')
+        self.copy_selected_btn.pack(side=tk.LEFT, padx=3)
         
         status_frame = ttk.Frame(self.root)
         status_frame.pack(fill=tk.X, side=tk.BOTTOM)
         
-        progress_frame = ttk.Frame(status_frame, padding=(10, 5, 10, 2))
+        progress_frame = ttk.Frame(status_frame, padding=(5, 2, 5, 2))
         progress_frame.pack(fill=tk.X)
         
         self.progress_label = ttk.Label(progress_frame, text="就绪", style='Status.TLabel')
-        self.progress_label.pack(side=tk.LEFT, padx=(0, 10))
+        self.progress_label.pack(side=tk.LEFT, padx=(0, 5))
         
-        self.progress = ttk.Progressbar(progress_frame, mode='determinate', length=400)
+        self.progress = ttk.Progressbar(progress_frame, mode='determinate')
         self.progress.pack(side=tk.LEFT, fill=tk.X, expand=True)
         
-        self.progress_percent = ttk.Label(progress_frame, text="0%", style='Status.TLabel', width=8)
-        self.progress_percent.pack(side=tk.LEFT, padx=(10, 0))
+        self.progress_percent = ttk.Label(progress_frame, text="0%", style='Status.TLabel', width=6)
+        self.progress_percent.pack(side=tk.LEFT, padx=(5, 0))
         
-        self.status_label = ttk.Label(status_frame, text="就绪", style='Status.TLabel', relief=tk.SUNKEN, anchor=tk.W, padding=(10, 2))
+        self.status_label = ttk.Label(status_frame, text="就绪", style='Status.TLabel', relief=tk.SUNKEN, anchor=tk.W, padding=(5, 1))
         self.status_label.pack(fill=tk.X)
         
     def start_crawl(self):
