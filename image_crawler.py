@@ -691,8 +691,11 @@ class ImageCrawlerApp:
         self.selected_count_label = ttk.Label(header_frame, text="已选择: 0 张")
         self.selected_count_label.pack(side=tk.LEFT, padx=(20, 5))
         
+        tree_container = ttk.Frame(result_frame)
+        tree_container.pack(fill=tk.BOTH, expand=True)
+        
         columns = ('select', 'index', 'url')
-        self.tree = ttk.Treeview(result_frame, columns=columns, show='headings', height=10)
+        self.tree = ttk.Treeview(tree_container, columns=columns, show='headings', height=10)
         
         self.tree.heading('select', text='选择')
         self.tree.heading('index', text='序号')
@@ -702,16 +705,13 @@ class ImageCrawlerApp:
         self.tree.column('index', width=50, stretch=tk.NO, anchor=tk.CENTER)
         self.tree.column('url', width=800, stretch=tk.YES, anchor=tk.W)
         
-        scrollbar_y = ttk.Scrollbar(result_frame, orient=tk.VERTICAL, command=self.tree.yview)
+        scrollbar_y = ttk.Scrollbar(tree_container, orient=tk.VERTICAL, command=self.tree.yview)
         scrollbar_x = ttk.Scrollbar(result_frame, orient=tk.HORIZONTAL, command=self.tree.xview)
         self.tree.configure(yscrollcommand=scrollbar_y.set, xscrollcommand=scrollbar_x.set)
         
-        self.tree.grid(row=1, column=0, sticky='nsew')
-        scrollbar_y.grid(row=1, column=1, sticky='ns')
-        scrollbar_x.grid(row=2, column=0, sticky='ew')
-        
-        result_frame.grid_rowconfigure(1, weight=1)
-        result_frame.grid_columnconfigure(0, weight=1)
+        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar_y.pack(side=tk.RIGHT, fill=tk.Y)
+        scrollbar_x.pack(fill=tk.X, pady=(0, 0))
         
         self.tree.bind('<Button-1>', self.on_tree_click)
         self.tree.bind('<Double-1>', self.on_tree_double_click)
